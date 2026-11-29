@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "kind": "api",
+  "setup": [],
+  "start": ["python3", "-B", "joint_fixture.py", "serve", "${POINTWISE_HOST}", "${POINTWISE_PORT}"],
+  "readiness_path": "/current?book_id=joint-example",
+  "verify": ["python3", "-B", "check_project.py"],
+  "demo": ["python3", "-B", "joint_fixture.py", "demo"]
+}

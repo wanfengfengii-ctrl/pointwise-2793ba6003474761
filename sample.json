@@ -1,0 +1,19 @@
+{
+  "book_id": "river-stories",
+  "sources": [
+    {"source_id": "first-interview", "data": "010203", "format": {"rate": 8000, "channels": 1, "sample_width": 1}},
+    {"source_id": "corrected-interview", "data": "040205", "format": {"rate": 8000, "channels": 1, "sample_width": 1}}
+  ],
+  "editions": [
+    {"edition_id": "first", "slots": [
+      {"slot": 2, "source_id": "first-interview", "start": 2, "end": 3},
+      {"slot": 0, "source_id": "first-interview", "start": 0, "end": 1},
+      {"slot": 1, "source_id": "first-interview", "start": 1, "end": 2}
+    ]},
+    {"edition_id": "corrected", "slots": [
+      {"slot": 0, "source_id": "corrected-interview", "start": 0, "end": 1},
+      {"slot": 1, "source_id": "corrected-interview", "start": 1, "end": 2},
+      {"slot": 2, "source_id": "corrected-interview", "start": 2, "end": 3}
+    ]}
+  ]
+}
