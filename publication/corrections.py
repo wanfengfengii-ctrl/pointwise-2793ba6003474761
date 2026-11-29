@@ -29,13 +29,15 @@ def register_request(publication, archive, book_id, edition_id, request_id):
 
 
 def submit_correction(publication, archive, delivery, book_id, edition_id, request_id,
-                      *, checkpoint=None):
+                      *, checkpoint=None, reconcile=None):
     identifier(book_id)
     identifier(edition_id)
     request = register_request(publication, archive, book_id, edition_id, request_id)
     if request.receipt is not None:
         return request.result()
 
+    if reconcile is not None:
+        reconcile()
     coverage = inspect_release_delivery(delivery, book_id, request.base_edition)
     incomplete = any(item.missing_slots for item in coverage)
     if checkpoint is not None and checkpoint('correction_inspected', request_id) is False:

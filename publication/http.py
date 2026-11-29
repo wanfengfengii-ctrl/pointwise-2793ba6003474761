@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from contracts import BusinessError, InterruptedRequest, Invalid, Unknown
 from delivery.fulfillments import initialize_deliveries, list_deliveries
+from delivery.joints import initialize_joint_delivery
 from delivery.receipts import initialize_claims
 from delivery.segments import claim_segment, get_claim_status
 from delivery.sessions import get_session, initialize_sessions, open_session
@@ -19,7 +20,9 @@ from editions.auditions import read_audition
 from editions.composition import SlotSelection
 from editions.freeze import freeze_edition, get_frozen_edition, initialize_editions
 from editions.proofing import confirm_proof, initialize_proofs
-from handover.completeness import get_handover_coverage
+from handover.joint import (
+    cast_vote, initialize_joints, register_joint, request_seal, settle_delivery, view_joint,
+)
 from handover.queries import read_packet
 from handover.sealing import seal_session
 from handover.snapshots import initialize_packets
@@ -70,6 +73,8 @@ def initialize_stores(root):
         initialize_deliveries(stores.delivery)
         initialize_claims(stores.delivery)
         initialize_packets(stores.handover)
+        initialize_joints(stores.handover)
+        initialize_joint_delivery(stores.delivery)
 
 
 def fields(value, *names):
@@ -138,10 +143,28 @@ def deliveries_view(delivery, session_id):
     return {'session_id': session_id, 'deliveries': list_deliveries(delivery, session_id)}
 
 
+def joint_view(handover, delivery, joint_id):
+    return view_joint(handover, delivery, joint_id)
+
+
+def reconcile_joints(handover, delivery):
+    """Apply any packet the handover role already reported sealed."""
+    try:
+        settle_delivery(handover, delivery)
+    except sqlite3.OperationalError:
+        # The handover role is unreachable; its packets settle when it returns.
+        pass
+
+
 def dispatch(stores, method, path, params, checkpoint):
     archive = stores.archive
     publication = stores.publication
     delivery = stores.delivery
+    handover = stores.handover
+
+    def reconcile():
+        reconcile_joints(handover, delivery)
+
     routes = {
         ('POST', '/intake'): lambda: intake(archive, params),
         ('GET', '/source'): lambda: source_view(archive, *fields(params, 'source_id')),
@@ -157,7 +180,7 @@ def dispatch(stores, method, path, params, checkpoint):
         },
         ('POST', '/correct'): lambda: submit_correction(
             publication, archive, delivery, *fields(params, 'book_id', 'edition_id', 'request_id'),
-            checkpoint=checkpoint,
+            checkpoint=checkpoint, reconcile=reconcile,
         ),
         ('GET', '/correction'): lambda: correction_view(publication, *fields(params, 'request_id')),
         ('POST', '/open'): lambda: open_session(
@@ -165,14 +188,25 @@ def dispatch(stores, method, path, params, checkpoint):
         ),
         ('POST', '/claim'): lambda: claim_segment(
             delivery, archive, *fields(params, 'session_id', 'slot', 'request_id'),
-            checkpoint=checkpoint,
+            checkpoint=checkpoint, reconcile=reconcile,
         ),
         ('GET', '/claim-status'): lambda: get_claim_status(delivery, *fields(params, 'request_id')),
         ('GET', '/deliveries'): lambda: deliveries_view(delivery, *fields(params, 'session_id')),
-        ('POST', '/seal'): lambda: seal_session(
-            stores.handover, delivery, *fields(params, 'session_id', 'request_id'),
+        ('POST', '/joint'): lambda: register_joint(
+            handover, delivery, *fields(params, 'joint_id', 'session_ids'),
         ),
-        ('GET', '/read'): lambda: read_packet(stores.handover, *fields(params, 'packet_id')),
+        ('POST', '/joint-vote'): lambda: cast_vote(
+            handover, delivery,
+            *fields(params, 'joint_id', 'session_id', 'request_id', 'decision'),
+        ),
+        ('POST', '/joint-seal'): lambda: request_seal(
+            handover, delivery, *fields(params, 'joint_id'),
+        ),
+        ('GET', '/joint'): lambda: joint_view(handover, delivery, *fields(params, 'joint_id')),
+        ('POST', '/seal'): lambda: seal_session(
+            handover, delivery, *fields(params, 'session_id', 'request_id'), reconcile=reconcile,
+        ),
+        ('GET', '/read'): lambda: read_packet(handover, *fields(params, 'packet_id')),
     }
     action = routes.get((method, path))
     if action is None:
@@ -242,7 +276,7 @@ class ListeningRequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         except BusinessError as error:
-            status, result = error.status, {'error': str(error)}
+            status, result = error.status, {'error': str(error), **error.details}
         except sqlite3.OperationalError as error:
             if (error.sqlite_errorcode & 255) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 raise

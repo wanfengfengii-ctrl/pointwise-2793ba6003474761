@@ -5,7 +5,9 @@ MAX_SQL_INTEGER = (1 << 63) - 1
 
 
 class BusinessError(Exception):
-    pass
+    def __init__(self, message='business_error', **details):
+        super().__init__(message)
+        self.details = details
 
 
 class Invalid(BusinessError):

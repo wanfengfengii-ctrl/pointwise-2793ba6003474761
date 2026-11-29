@@ -190,6 +190,55 @@ def run_baseline(port, faults):
             "correction_before": before, "correction_after": after, "ordinary_packet": packet}
 
 
+def joint_vote(port, joint_id, session_id, request_id, decision, *, expected=200):
+    return send(port, "/joint-vote", {
+        "joint_id": joint_id, "session_id": session_id,
+        "request_id": request_id, "decision": decision,
+    }, expected=expected)
+
+
+def run_joint(port, faults):
+    """Drive the joint example from complementary delivery to settled readback."""
+    original = prepare_pair(port)
+    registered = send(port, "/joint", {"joint_id": "J", "session_ids": ["A", "B"]})
+    assert registered["status"] == "open"
+    pending = send(port, "/joint-seal", {"joint_id": "J"}, expected=202)
+    assert pending == {"status": "pending", "joint_id": "J"}
+    joint_vote(port, "J", "A", "j-a", "agree")
+    joint_vote(port, "J", "B", "j-b", "agree")
+    packet = send(port, "/joint-seal", {"joint_id": "J"})
+    assert packet["status"] == "sealed" and packet["packet_id"] == "joint:J"
+    assert [line["slot"] for line in packet["lines"]] == [0, 4]
+    assert [line["session_id"] for line in packet["lines"]] == ["A", "B"]
+    assert [line["data"] for line in packet["lines"]] == ["01", "02"]
+    assert [line["receipt"] for line in packet["lines"]] == [
+        original["A"]["receipt"], original["B"]["receipt"]]
+    correction = send(port, "/correct", CORRECTION)
+    assert correction["status"] == "effective"
+    reread = send(port, "/read", {"packet_id": packet["packet_id"]}, method="GET")
+    assert reread == packet
+    reregistered = send(port, "/joint", {"joint_id": "J", "session_ids": ["B", "A"]})
+    assert reregistered["joint_id"] == "J" and reregistered["session_ids"] == ["A", "B"]
+    return {"registered": registered, "joint_packet": packet, "correction": correction,
+            "reread": reread}
+
+
+def run_joint_withdrawal(port, faults):
+    """Withdraw with delivery still owning the decision while handover is down."""
+    prepare_pair(port)
+    send(port, "/joint", {"joint_id": "W", "session_ids": ["A", "B"]})
+    joint_vote(port, "W", "A", "w-a", "agree")
+    joint_vote(port, "W", "B", "w-b", "agree")
+    with faults.offline("handover"):
+        withdrawn = joint_vote(port, "W", "A", "w-drop", "withdraw")
+    assert withdrawn["status"] == "withdrawn"
+    late = send(port, "/joint-seal", {"joint_id": "W"}, expected=409)
+    assert late == {"error": "joint_withdrawn", "joint_id": "W"}
+    refill = claim(port, "A", 4, "w-refill")
+    assert refill["receipt"] == "segment:w-refill"
+    return {"withdrawn": withdrawn, "late_seal": late, "refill": refill}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -200,12 +249,17 @@ def main():
     args = parser.parse_args()
     if args.command == "serve" and args.host != http.LOOPBACK:
         parser.error(f"host must be {http.LOOPBACK}")
-    with TemporaryDirectory(prefix="listening-joint-") as root:
-        if args.command == "demo":
-            faults = StoreFaults()
-            with service(root, faults) as port:
-                print(json.dumps(run_baseline(port, faults), ensure_ascii=False, indent=2))
-        else:
+    if args.command == "demo":
+        faults = StoreFaults()
+        results = {}
+        for name, runner in (("baseline", run_baseline), ("joint", run_joint),
+                             ("withdrawal", run_joint_withdrawal)):
+            with TemporaryDirectory(prefix=f"listening-{name}-") as root:
+                with service(root, faults) as port:
+                    results[name] = runner(port, faults)
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+    else:
+        with TemporaryDirectory(prefix="listening-joint-") as root:
             with http.ListeningServer(root, args.port) as server:
                 print(f"Listening on {http.LOOPBACK}:{server.server_port}", flush=True)
                 try:
